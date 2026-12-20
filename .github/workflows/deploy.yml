@@ -1,18 +1,17 @@
-name: Deploy Stranger Things Experience
-
+name: Static release - MiniMac
 on:
   push:
-    branches: [ main, dev ] # Ajustado para 'main', que é o padrão atual do GitHub
-
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  # 🔍 JOB 1: VALIDAÇÃO (LINT)
   lint:
-    name: Lint Code Base
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Lint HTML, CSS and JS
         uses: github/super-linter@v5
         env:
@@ -22,86 +21,58 @@ jobs:
           VALIDATE_HTML: true
           VALIDATE_CSS: true
           VALIDATE_JAVASCRIPT_ES: true
-
-  # 🏗️ JOB 2: BUILD E PUSH (DOCKER)
-  build:
-    name: Build and Push Image
+      - name: Check deployment script
+        run: bash -n deploy/minimac-deploy.sh
+  smoke:
     needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: static-smoke:local
+      - name: Verify image content over HTTP
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d -p 127.0.0.1:18080:80 static-smoke:local)
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          curl --retry 15 --retry-connrefused --fail --silent --show-error http://127.0.0.1:18080/ >/tmp/site.html
+          test -s /tmp/site.html
+          docker exec "$cid" test -s /usr/share/nginx/html/index.html
+          docker exec "$cid" test ! -e /usr/share/nginx/html/.git
+  release:
+    if: github.event_name != 'pull_request' && (github.ref_name == 'dev' || github.ref_name == 'main')
+    needs: smoke
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and Push
+      - id: image
         uses: docker/build-push-action@v5
         with:
           context: .
-          push: true
-          # IMPORTANTE: Garante que a imagem suporte o teu Raspberry Pi (arm64/v7)
           platforms: linux/amd64,linux/arm64
-          tags: ghcr.io/sladesouzasantos/stranger-things-experience:latest
-
-  # 🚀 JOB 3: DEPLOY (VIA TAILSCALE + SSH)
-  deploy:
-    name: Deploy to Swarm
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Connect to Tailscale
-        uses: tailscale/github-action@v2
-        with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-
-      - name: Execute Remote Deploy
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SERVER_IP }} # O IP do teu servidor na rede Tailscale
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            if [ "${{ github.ref }}" == "refs/heads/main" ]; then
-              echo "🚀 Atualizando Produção - Stranger Things..."
-              # Ajusta para a pasta onde vais guardar os ficheiros .yml no servidor
-              mkdir -p /app/st-prod
-              cd /app/st-prod
-              docker stack deploy -c docker-stack.yml st-prod --with-registry-auth --resolve-image always --prune
-            else
-              echo "🧪 Atualizando Desenvolvimento - Stranger Things..."
-              mkdir -p /app/st-dev
-              cd /app/st-dev
-              docker stack deploy -c docker-stack-dev.yml st-dev --with-registry-auth --resolve-image always --prune
-            fi
-
-  # ✅ JOB 4: VERIFICAÇÃO (HEALTH CHECK)
-  healthcheck:
-    name: Verify Deployment
-    needs: deploy
-    runs-on: ubuntu-latest
-    steps:
-      - name: Connect to Tailscale
-        uses: tailscale/github-action@v2
-        with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-
-      - name: Wait and Check URL
+          push: true
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ghcr.io/sladesouzasantos/stranger-things-experience:sha-${{ github.sha }}
+            ghcr.io/sladesouzasantos/stranger-things-experience:${{ github.ref_name == 'dev' && 'dev' || 'prod' }}
+      - name: Record immutable release
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          REVISION: ${{ github.sha }}
         run: |
-          echo "⏳ Aguardando container estabilizar..."
-          sleep 30
-          # Aqui deves testar a porta que definiste no docker-stack.yml (ex: 8083)
-          # curl -f http://${{ secrets.SERVER_IP }}:8083 || exit 1
+          printf 'Image: ghcr.io/sladesouzasantos/stranger-things-experience@%s\nRevision: %s\n' "$DIGEST" "$REVISION" >> "$GITHUB_STEP_SUMMARY"

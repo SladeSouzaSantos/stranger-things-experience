@@ -1,0 +1,5 @@
+/nginx.conf
+/dist
+/.releases/
+/.dist-next-*
+/.nginx-next-*

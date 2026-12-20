@@ -28,3 +28,8 @@ Este projeto é uma experiência visual imersiva baseada na série Stranger Thin
 Projeto desenvolvido como parte do treinamento DevArts ministrado por Gustavo Campelo.
 
 Feito com 💡 por Pedro Santos.
+
+
+## Migração MiniMac (branch de migração)
+
+O workflow atualizado gera releases estáticas separadas para DEV e PROD, sem deploy automático para Raspberry Pi. Consulte [o runbook MiniMac](deploy/README.md); a descrição histórica do Swarm acima, se presente, não se aplica à nova implantação.
