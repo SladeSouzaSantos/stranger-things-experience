@@ -1,8 +1,5 @@
-# Usa o Nginx estável
 FROM nginx:stable-alpine
-
-COPY . /usr/share/nginx/html
-
+COPY index.html /usr/share/nginx/html/index.html
+COPY assets/ /usr/share/nginx/html/assets/
 EXPOSE 80
-
 CMD ["nginx", "-g", "daemon off;"]
